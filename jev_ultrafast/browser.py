@@ -13,6 +13,9 @@ from browser_harness.helpers import cdp
 READ_STATE = Path(__file__).with_name("snapshot.js").read_text()
 MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})()"
 
+OBSERVE_TRIES = 35
+
+
 class StalePage(ValueError):
     """A decision no longer refers to the observed page."""
 
@@ -74,15 +77,16 @@ class Browser:
                 )
             except RuntimeError:
                 pass
-        for attempt in range(10):
+        # Read-only, so it may wait for a slow page: ten quick tries, then up to about five seconds more.
+        for attempt in range(OBSERVE_TRIES):
             try:
                 return browser_operation(
                     {"operation": "observe", "session": self.session, "screenshot": screenshot}
                 )
             except StalePage:
-                if attempt == 9:
+                if attempt == OBSERVE_TRIES - 1:
                     raise
-                time.sleep(0.02)
+                time.sleep(0.02 if attempt < 10 else 0.2)
         raise StalePage("Page did not settle")
 
     def fresh(self, page, action=None):
@@ -146,9 +150,12 @@ def browser_operation(request):
               if (!e?.isConnected || e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]') ||
                   !e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) return null;
               if (action.kind==='fill' && (e.readOnly || e.getAttribute('aria-readonly')==='true')) return null;
-              const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
-              if (!r.width || !r.height || x<0 || y<0 || x>=innerWidth || y>=innerHeight) return null;
-              if (!e.contains(document.elementFromPoint(x,y))) return null;
+              // A link that wraps over two lines has one box per line; the middle of the whole may miss it.
+              const point=[e.getBoundingClientRect(),...[...e.getClientRects()].slice(0,10)]
+                .filter(r=>r.width && r.height).map(r=>({x:r.x+r.width/2,y:r.y+r.height/2}))
+                .find(({x,y})=>x>=0 && y>=0 && x<innerWidth && y<innerHeight &&
+                  e.contains(document.elementFromPoint(x,y)));
+              if (!point) return null;
               if (action.kind==='select') {
                 if (e.tagName!=='SELECT' || ![...e.options].some(o=>o.value===action.value &&
                     !o.disabled && !o.closest('optgroup[disabled]'))) return null;
@@ -156,7 +163,7 @@ def browser_operation(request):
                 e.dispatchEvent(new Event('input',{bubbles:true}));
                 e.dispatchEvent(new Event('change',{bubbles:true}));
               }
-              return {x,y};
+              return point;
             })(""" + json.dumps(action) + ")")
             if target is None:
                 if kind == "select":
@@ -190,5 +197,9 @@ def browser_operation(request):
         raise StalePage("Document is navigating")
     info["fingerprint"] = fingerprint(info)
     if request.get("screenshot", True):
-        info["screenshot"] = call("Page.captureScreenshot", format="jpeg", quality=72)["data"]
+        try:
+            picture = call("Page.captureScreenshot", format="jpeg", quality=72, _response_timeout=2)
+            info["screenshot"] = picture["data"]
+        except (RuntimeError, OSError, KeyError):  # only people look at it, so a slow picture never ends a task
+            info["screenshot"] = ""
     return info

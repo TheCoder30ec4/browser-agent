@@ -29,39 +29,33 @@ def page():
     return state
 
 
-def choice(ids, selected):
-    return {"choice": selected, "confidence": 1.0, "probabilities": {i: float(i == selected) for i in ids}}
-
-
 def decision(action="e1"):
     return {
         "choice": action,
         "operation": "TYPE_TEXT",
         "target": "1",
-        "confidence": 1.0,
-        "probabilities": {action: 1.0},
+        "text": "book",
+        "reason": None,
+        "omitted": 0,
+        "model": "test",
         "latency_ms": 10,
         "usage": {},
     }
 
 
-@pytest.mark.parametrize("mutation", ["unknown", "nan", "missing", "negative", "non_max", "confidence"])
-def test_invalid_choice_is_rejected(mutation):
-    a = choice(["a", "b"], "a")
-    if mutation == "unknown":
-        a["choice"] = "invented"
-    elif mutation == "nan":
-        a["probabilities"]["a"] = float("nan")
-    elif mutation == "missing":
-        del a["probabilities"]["b"]
-    elif mutation == "negative":
-        a["probabilities"]["b"] = -1
-    elif mutation == "non_max":
-        a["choice"] = "b"
-    else:
-        a["confidence"] = 5
-    with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice(a, {"a", "b"})
+def reply(action, **extra):
+    return {"action": action, "model": "test", "usage": {}, "latency_ms": 5, **extra}
+
+
+def decide_with(monkeypatch, answer):
+    sent = []
+
+    def decide(body, session_id=None):
+        sent.append(body)
+        return answer
+
+    monkeypatch.setattr(model.llm, "decide", decide)
+    return sent
 
 
 def test_one_index_per_node_with_operation_specific_targets():
@@ -74,97 +68,120 @@ def test_one_index_per_node_with_operation_specific_targets():
     assert "WAIT" in controls
 
 
-def test_all_heads_are_one_request_and_only_matching_head_executes(monkeypatch):
-    calls = []
-
-    def post(_url, _key, body):
-        calls.append(body)
-        return {
-            "model": "test",
-            "answers": {
-                "operation": choice(body["questions"]["operation"]["criteria"], "TYPE_TEXT"),
-                "type_text_target": choice(["1"], "1"),
-                "click_target": {"choice": "invented"},
-            },
-        }
-
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
-    monkeypatch.setattr(model, "post_json", post)
-    d = model.choose(page(), "Find a book", [])
-    assert len(calls) == 1
-    assert d["operation"] == "TYPE_TEXT" and d["target"] == "1" and d["choice"] == "e1"
-    assert set(calls[0]["questions"]) == {"operation", "click_target", "type_text_target"}
+def test_request_uses_the_decide_format(monkeypatch):
+    sent = decide_with(monkeypatch, reply({"type": "click", "index": 2}))
+    d = model.choose(page(), "Find a book", [{"operation": "TYPE_TEXT", "text": "x", "action": "Search"}])
+    body = sent[0]
+    assert body["instruction"] == "Find a book" and body["history"] == ["TYPE_TEXT x"]
+    first = body["page"]["elements"][0]
+    assert first["index"] == 1 and first["tag"] == "input" and first["operations"] == ["TYPE_TEXT", "CLICK"]
+    assert first["label"] == first["name"] == first["text"] == "Search"
+    assert body["page"]["elements"][1]["tag"] == "button"
+    assert d["choice"] == "e3" and d["operation"] == "CLICK" and d["target"] == "2"
 
 
-def test_click_cannot_consume_a_text_target(monkeypatch):
-    def post(_url, _key, body):
-        return {
-            "model": "test",
-            "answers": {
-                "operation": choice(body["questions"]["operation"]["criteria"], "CLICK"),
-                "type_text_target": choice(["1"], "1"),
-                "click_target": choice(["1", "2", "999"], "999"),
-            },
-        }
+def test_click_on_an_editable_field_uses_its_open_action(monkeypatch):
+    decide_with(monkeypatch, reply({"type": "click", "index": 1}))
+    assert model.choose(page(), "Find a book", [])["choice"] == "e2"
 
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
-    monkeypatch.setattr(model, "post_json", post)
-    with pytest.raises(ValueError, match="Invalid TypeSafe"):
+
+def select_page():
+    p = page()
+    p["actions"] += [
+        {"id": "e4", "kind": "select", "label": "Category → Design", "role": "combobox", "node": 40,
+         "value": "design", "current_value": "All"},
+        {"id": "e5", "kind": "select", "label": "Category → Art", "role": "combobox", "node": 40,
+         "value": "art", "current_value": "All"},
+    ]
+    return p
+
+
+def test_select_is_sent_with_options_and_matches_label_or_value(monkeypatch):
+    sent = decide_with(monkeypatch, reply({"type": "select", "index": 3, "value": "Art"}))
+    d = model.choose(select_page(), "Pick art", [])
+    element = sent[0]["page"]["elements"][2]
+    assert element["tag"] == "select" and element["options"] == ["Design", "Art"] and element["value"] == "All"
+    assert d["choice"] == "e5" and d["target"] == "3:2"
+    decide_with(monkeypatch, reply({"type": "select", "index": 3, "value": "design"}))
+    assert model.choose(select_page(), "Pick design", [])["choice"] == "e4"
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"type": "click", "index": 999},
+        {"type": "click", "index": "1"},
+        {"type": "click", "index": True},
+        {"type": "click"},
+        {"type": "select", "index": 1, "value": "x"},  # SELECT not offered for a text field
+        {"type": "type", "index": 3, "text": "x"},  # TYPE_TEXT not offered for a button
+        {"type": "select", "index": 3, "value": "Sculpture"},  # option never observed
+        {"type": "select", "index": 3, "value": 5},
+        {"type": "type", "index": 1, "text": ""},
+        {"type": "type", "index": 1, "text": "x" * 2001},
+        {"type": "type", "index": 1, "text": 7},
+        {"type": "scroll_up"},  # control not offered on this page
+        {"type": "teleport"},
+        {"type": None},
+    ],
+)
+def test_unoffered_or_malformed_actions_are_rejected(monkeypatch, action):
+    decide_with(monkeypatch, reply(action))
+    with pytest.raises(ValueError, match="Invalid decision; no action executed."):
+        model.choose(select_page(), "Find a book", [])
+
+
+@pytest.fixture(autouse=True)
+def no_option_picker(monkeypatch):
+    """The select fallback asks a model; offline it finds no usable option. No Jev key: /decide mode."""
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.setattr(model.llm, "stream_chat", Mock(return_value=('{"option":null}', {})))
+
+
+def test_non_dict_action_is_rejected(monkeypatch):
+    decide_with(monkeypatch, {"action": "click", "model": "m"})
+    with pytest.raises(ValueError, match="Invalid decision"):
         model.choose(page(), "Find a book", [])
 
 
-def test_target_head_receives_control_state_and_full_next_step_rules(monkeypatch):
-    p = page()
-    p["actions"].insert(0, {
-        "id": "toggle", "kind": "click", "label": "Free cancellation", "node": 30,
-        "role": "checkbox", "checked": "true", "selected": False,
-    })
-
-    def post(_url, _key, body):
-        questions = body["questions"]
-        target = questions["click_target"]
-        assert target["criteria"]["1"]["checked"] == "true"
-        assert target["criteria"]["1"]["selected"] is False
-        assert questions["operation"]["instructions"]["rules"] in target["instructions"]["rules"]
-        return {
-            "model": "test",
-            "answers": {
-                "operation": choice(questions["operation"]["criteria"], "CLICK"),
-                "click_target": choice(target["criteria"], "3"),
-            },
-        }
-
-    monkeypatch.setenv("TYPESAFE_API_KEY", "test")
-    monkeypatch.setattr(model, "post_json", post)
-    d = model.choose(p, "Search with free cancellation", [])
-    assert d["choice"] == "e3"
+def test_typed_text_comes_from_the_reply(monkeypatch):
+    decide_with(monkeypatch, reply({"type": "type", "index": 1, "text": "Alan Turing", "submit": True}))
+    d = model.choose(page(), "Find a book", [])
+    assert d["choice"] == "e1" and d["text"] == "Alan Turing" and d["operation"] == "TYPE_TEXT"
 
 
 def test_quoted_task_text_still_uses_the_llm(monkeypatch):
-    monkeypatch.setenv("TEXT_MODEL_API_KEY", "test")
-    post = Mock(return_value={"choices": [{"message": {"content": '{"text":"Zurich"}'}}]})
-    monkeypatch.setattr(model, "post_json", post)
-    context = model.field_context('Fly from "Zurich" to London', page()["actions"][0], page(), [])
-    assert model.field_text(context)[0] == "Zurich"
-    assert post.call_count == 1
-    sent = json.loads(post.call_args.args[2]["messages"][1]["content"])
-    assert sent["goal"] == 'Fly from "Zurich" to London'
+    chat = Mock(return_value=('{"text":"Zurich"}', {}))
+    monkeypatch.setattr(model.llm, "stream_chat", chat)
+    context = {"goal": 'Fly from "Zurich" to London'}
+    assert model.field_text(context, session_id="s") == "Zurich"
+    assert chat.call_count == 1
+    assert json.loads(chat.call_args.args[0][1]["content"])["goal"] == 'Fly from "Zurich" to London'
 
 
-def test_missing_text_credential_stops_before_guessing(monkeypatch):
-    monkeypatch.delenv("TEXT_MODEL_API_KEY", raising=False)
-    with pytest.raises(ValueError, match="TEXT_MODEL_API_KEY"):
-        model.field_text({"goal": 'Enter "Zurich"'})
+def test_scroll_and_wait_replies_map_to_controls(monkeypatch):
+    p = page()
+    p["actions"].insert(-1, {"id": "scroll_down", "kind": "scroll", "label": "Scroll down", "delta": 560})
+    decide_with(monkeypatch, reply({"type": "scroll", "direction": "down"}))
+    assert model.choose(p, "g", [])["choice"] == "scroll_down"
+    decide_with(monkeypatch, reply({"type": "wait"}))
+    assert model.choose(p, "g", [])["choice"] == "wait"
+    decide_with(monkeypatch, reply({"type": "blocked"}))
+    assert model.choose(p, "g", [])["choice"] == "BLOCKED"
 
 
 @pytest.fixture
 def runner():
     a = loop.Agent.__new__(loop.Agent)
     a.screenshots = False
-    a.pending_text = None
+    a.allowed_hosts = ["example.test"]
+    a.forbidden = lambda _url: False
+    a.max_steps = 30
+    a.session_id = "s1"
     p = page()
+    a.browser = Mock(fresh=Mock(return_value=True), observe=Mock(return_value=p))
     a.state = {
-        "browser": Mock(fresh=Mock(return_value=True), observe=Mock(return_value=p)),
+        "browser": a.browser,
         "page": p,
         "decision": decision(),
         "goal": "Find a book",
@@ -173,42 +190,19 @@ def runner():
         "status": "predicted",
         "started_at": time.perf_counter(),
         "record": False,
-        "text_calls": [],
     }
     return a
 
 
 def test_stale_decision_is_consumed_before_any_mutation(runner):
-    runner.state["browser"].fresh.return_value = False
+    runner.state["browser"].act.side_effect = StalePage("Page changed")  # Browser.act checks freshness first.
     with pytest.raises(StalePage):
         runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
-    runner.state["browser"].act.assert_not_called()
     assert runner.state["decision"] is None
-
-
-def test_generated_text_reused_only_for_identical_retry_context(runner, monkeypatch):
-    helper = Mock(return_value=("book", {"model": "test", "latency_ms": 10}))
-    monkeypatch.setattr(loop, "field_text", helper)
-    runner.state["browser"].act.side_effect = [StalePage("Changed before input"), None]
-    with pytest.raises(StalePage):
+    assert runner.state["history"] == []
+    with pytest.raises(ValueError, match="Observe and choose"):
         runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
-    runner.state["decision"] = decision()
-    runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
-    assert helper.call_count == 1
-    assert runner.state["browser"].act.call_count == 2  # The first call rejects before any browser input.
-    assert runner.pending_text is None
-
-
-def test_changed_field_context_does_not_reuse_generated_text(runner, monkeypatch):
-    helper = Mock(return_value=("book", {"model": "test", "latency_ms": 10}))
-    monkeypatch.setattr(loop, "field_text", helper)
-    runner.state["browser"].act.side_effect = [StalePage("Changed before input"), None]
-    with pytest.raises(StalePage):
-        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
-    runner.state["page"]["text"] = "Different page context"
-    runner.state["decision"] = decision()
-    runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
-    assert helper.call_count == 2
+    assert runner.state["browser"].act.call_count == 1
 
 
 def test_loading_waits_do_not_trigger_no_progress_stop(runner):
@@ -303,11 +297,10 @@ def test_flight_verification_rejects_wrong_trip(changed):
 
 
 @pytest.mark.parametrize(
-    "content", ["Thinking: Zurich", '{"text":null}', '{"text":"Zurich","extra":true}', '{"text":123}']
+    "content", ["Thinking: Zurich", '{"text":null}', '{"text":"Zurich","extra":true}', '{"text":123}', '{"text":" "}']
 )
 def test_text_helper_rejects_invalid_values(monkeypatch, content):
-    monkeypatch.setenv("TEXT_MODEL_API_KEY", "test")
-    monkeypatch.setattr(model, "post_json", Mock(return_value={"choices": [{"message": {"content": content}}]}))
+    monkeypatch.setattr(model.llm, "stream_chat", Mock(return_value=(content, {})))
     with pytest.raises(ValueError, match="nothing typed"):
         model.field_text({"goal": "Find a flight"})
 
@@ -318,3 +311,163 @@ def test_navigation_during_prediction_reobserves_without_action(runner):
     assert runner.state["status"] == "ready"
     assert runner.state["decision"] is None
     runner.state["browser"].act.assert_not_called()
+
+
+def test_leaving_allowed_hosts_blocks_before_any_model_call(runner, monkeypatch):
+    choose = Mock()
+    monkeypatch.setattr(loop, "choose", choose)
+    runner.state["page"]["url"] = "https://evil.test/"
+    runner.state["status"] = "ready"
+    with pytest.raises(loop.Refused, match="evil.test"):
+        runner.command("predict")
+    assert runner.state["status"] == "blocked" and "evil.test" in runner.state["reason"]
+    choose.assert_not_called()
+
+
+def test_subdomain_of_an_allowed_host_is_allowed(runner):
+    runner.check_url("https://www.example.test/x")
+    with pytest.raises(loop.Refused):
+        runner.check_url("https://notexample.test/")
+
+
+def test_forbidden_url_is_refused(runner):
+    runner.forbidden = lambda url: "dashboard" in url
+    with pytest.raises(loop.Refused, match="dashboard"):
+        runner.check_url("https://example.test/dashboard")
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "javascript:alert(1)", "ftp://example.test/", "about:blank"])
+def test_non_http_url_is_refused(runner, url):
+    with pytest.raises(loop.Refused, match="http"):
+        runner.check_url(url)
+
+
+def test_act_on_an_out_of_bounds_page_does_not_execute(runner):
+    runner.state["page"]["url"] = "https://evil.test/"
+    with pytest.raises(loop.Refused):
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    runner.state["browser"].act.assert_not_called()
+    assert runner.state["status"] == "blocked"
+
+
+def test_max_steps_stops_before_the_next_action(runner):
+    runner.max_steps = 2
+    runner.state["history"] = [{"kind": "click"}, {"kind": "click"}]
+    with pytest.raises(loop.Refused, match="2-action limit"):
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    runner.state["browser"].act.assert_not_called()
+    assert runner.state["status"] == "blocked"
+
+
+def test_model_call_limit_stops_prediction(runner, monkeypatch):
+    choose = Mock()
+    monkeypatch.setattr(loop, "choose", choose)
+    runner.max_steps = 1
+    runner.state["decisions"] = [{}, {}]
+    runner.state["status"] = "ready"
+    with pytest.raises(loop.Refused, match="model-call limit"):
+        runner.command("predict")
+    choose.assert_not_called()
+
+
+def test_done_needs_an_unchanged_page_after_the_settle_pause(runner, monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr(loop.time, "sleep", sleep)
+    runner.state["decision"] = {**decision("DONE"), "reason": "all set"}
+    runner.state["browser"].fresh.return_value = False
+    with pytest.raises(StalePage):
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    sleep.assert_called_once_with(loop.SETTLE_SECONDS)
+    assert runner.state["status"] == "ready" and runner.state["decision"] is None
+
+
+def test_done_is_accepted_when_the_page_stays_put(runner, monkeypatch):
+    monkeypatch.setattr(loop.time, "sleep", Mock())
+    runner.state["decision"] = {**decision("DONE"), "reason": "all set"}
+    runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    assert runner.state["status"] == "done" and runner.state["reason"] == "all set"
+    runner.state["browser"].act.assert_not_called()
+
+
+def test_blocked_is_final_without_a_settle_pause(runner, monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr(loop.time, "sleep", sleep)
+    runner.state["decision"] = {**decision("BLOCKED"), "reason": "stuck"}
+    runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    assert runner.state["status"] == "blocked"
+    sleep.assert_not_called()
+
+
+def test_idle_limit_reports_stuck_after_only_waiting(runner, monkeypatch):
+    monkeypatch.setattr(loop.time, "sleep", Mock())
+    for _ in range(loop.MAX_IDLE_STEPS):
+        runner.state["decision"] = decision("wait")
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    assert runner.state["status"] == "blocked"
+    assert "waiting and scrolling" in runner.state["reason"]
+
+
+def test_fill_without_text_types_nothing(runner):
+    runner.state["decision"] = {**decision("e1"), "text": None}
+    with pytest.raises(ValueError, match="nothing typed"):
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    runner.state["browser"].act.assert_not_called()
+
+
+def test_act_without_a_matching_fingerprint_is_refused(runner):
+    with pytest.raises(ValueError, match="Observe and choose"):
+        runner.command("act", {"fingerprint": "other"})
+    runner.state["browser"].act.assert_not_called()
+
+
+def test_no_valid_step_blocks_the_run_without_acting(runner, monkeypatch):
+    monkeypatch.setattr(loop, "choose", Mock(side_effect=model.Invalid()))
+    runner.state.update(decision=None, status="ready")
+    runner.command("tick")
+    assert runner.state["status"] == "blocked" and "No valid next step" in runner.state["reason"]
+    runner.browser.act.assert_not_called()
+
+
+def test_a_failed_click_is_told_to_the_next_decision_once(runner, monkeypatch):
+    runner.browser.act.side_effect = StalePage("covered")
+    with pytest.raises(StalePage):
+        runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    choose = Mock(return_value=decision())
+    monkeypatch.setattr(loop, "choose", choose)
+    runner.command("predict")
+    assert "covers it" in choose.call_args.kwargs["notice"] and "notice" not in runner.state
+
+
+def test_observation_waits_for_a_slow_navigation_and_still_gives_up(monkeypatch):
+    import jev_ultrafast.browser as browser
+
+    naps = []
+    monkeypatch.setattr(browser.time, "sleep", naps.append)
+    tab = object.__new__(browser.Browser)
+    tab.session = "s"
+    operation = Mock(side_effect=[StalePage("navigating")] * 20 + [{"url": "https://a.test"}])
+    monkeypatch.setattr(browser, "browser_operation", operation)
+    assert tab.observe()["url"] == "https://a.test"
+    operation.side_effect = StalePage("navigating")
+    naps.clear()
+    with pytest.raises(StalePage):
+        tab.observe()
+    assert 4 < sum(naps) < 7
+
+
+def test_a_site_that_does_not_load_is_refused_with_a_clear_reason(runner):
+    with pytest.raises(loop.Refused, match="could not be opened"):
+        runner.check_url("chrome-error://chromewebdata/")
+
+
+def test_a_failed_page_picture_never_ends_a_task(monkeypatch):
+    import jev_ultrafast.browser as browser
+
+    def cdp(method, **_params):
+        if method == "Page.captureScreenshot":
+            raise TimeoutError("slow")
+        return {"result": {"value": page()}}
+
+    monkeypatch.setattr(browser, "cdp", cdp)
+    seen = browser_operation({"operation": "observe", "session": "test", "screenshot": True})
+    assert seen["screenshot"] == "" and seen["actions"]

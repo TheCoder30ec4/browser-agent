@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!jev_ultrafast
+!deploy
+**/__pycache__

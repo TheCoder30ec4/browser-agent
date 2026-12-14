@@ -1,0 +1,67 @@
+# Cloud deployment. See "Deploy to a cloud server" in README.md.
+# Needs in .env: JEV_DOMAIN, DASHBOARD_ALLOW, JEV_API_KEY, BRAIN_MODEL and its key.
+services:
+  browser:
+    build: { context: ., target: browser }
+    init: true
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    pids_limit: 600
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9222"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  agent:
+    build: { context: ., target: agent }
+    init: true
+    restart: unless-stopped
+    network_mode: service:browser # reaches Chromium on 127.0.0.1:9222
+    depends_on:
+      browser: { condition: service_healthy, restart: true }
+    env_file: .env
+    environment:
+      JEV_HOST: 0.0.0.0 # inside the container network only; no port is published
+      JEV_PORT: "8766"
+      JEV_PUBLIC_ORIGIN: https://${JEV_DOMAIN:?Set JEV_DOMAIN in .env}
+      JEV_DATA_DIR: /data
+      JEV_RESULTS_DIR: /data/results
+      JEV_BLOCK_PRIVATE_NETWORK: "1"
+      BU_CDP_URL: http://127.0.0.1:9222
+    volumes: ["agent-data:/data"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, urllib.request as u
+          host = os.environ["JEV_PUBLIC_ORIGIN"].split("://")[1]
+          u.urlopen(u.Request("http://127.0.0.1:8766/style.css", headers={"Host": host}), timeout=3)
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      JEV_DOMAIN: ${JEV_DOMAIN:?Set JEV_DOMAIN in .env}
+      DASHBOARD_ALLOW: ${DASHBOARD_ALLOW:?Set DASHBOARD_ALLOW in .env to your own IP address}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      agent: { condition: service_healthy }
+
+volumes:
+  agent-data:
+  caddy-data:

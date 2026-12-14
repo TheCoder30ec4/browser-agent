@@ -1,14 +1,21 @@
 [project]
 name = "jev-ultrafast"
 version = "0.1.0"
-description = "A browser agent that chooses instead of generating."
+description = "A local browser agent on your own LLM gateway, with a dashboard and MCP endpoint."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["browser-harness==0.1.13.1", "httpx[http2]>=0.28,<1"]
+dependencies = [
+    "browser-harness==0.1.13.1",
+    "httpx2>=2,<3",
+    "mcp>=2.2,<3",
+    "openai>=3.68,<4",
+    "starlette>=1,<2",
+    "uvicorn>=0.40,<1",
+]
 
 [project.scripts]
-jev = "jev_ultrafast.demo:main"
+jev = "jev_ultrafast.server:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -25,3 +32,6 @@ select = ["E", "F", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [".claude", ".vscode"]

@@ -1,0 +1,10 @@
+# HTTPS for the agent. Caddy gets and renews the certificate by itself.
+{$JEV_DOMAIN} {
+	# /mcp needs an API key. Everything else (the dashboard) is also limited to your own addresses.
+	@elsewhere {
+		not path /mcp /mcp/*
+		not remote_ip {$DASHBOARD_ALLOW}
+	}
+	respond @elsewhere "The dashboard is not open to this address." 403
+	reverse_proxy browser:8766
+}

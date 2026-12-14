@@ -60,6 +60,8 @@
     if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
     const base={node:identity(e),role:rname,label:name(e)||rname,
       rect:{x:r.x,y:r.y,w:r.width,h:r.height}};
+    const form=e.closest('form,[role="search"]');
+    if (form) base.form=identity(form);
     for (const key of ['checked','selected','expanded']) {
       const value=e.getAttribute('aria-'+key);
       if (value!==null) base[key]=value;
@@ -78,6 +80,18 @@
       actions.push({...base,kind:editable?'fill':'click',value});
       if (editable) actions.push({...base,kind:'click',value,label:'Open '+base.label});
     }
+  }
+  // Elements that share a name get the nearby text, so "(about)" can be told from "(about)".
+  const named=new Map();
+  for (const a of actions) named.set(a.label,(named.get(a.label)||new Set()).add(a.node));
+  for (const a of actions) {
+    if (named.get(a.label).size<2 || a.kind==='select') continue;
+    let e=cache.nodes.get(a.node), near='';
+    for (let i=0; i<5 && e?.parentElement && e.parentElement!==document.body; i++) {
+      e=e.parentElement; near=(e.innerText||'').replace(/\s+/g,' ').trim();
+      if (near.length>a.label.length+12) break;
+    }
+    if (near.length>a.label.length+12) a.near=near.slice(0,160);
   }
   const words=[], walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
   const range=document.createRange(); let node,length=0;

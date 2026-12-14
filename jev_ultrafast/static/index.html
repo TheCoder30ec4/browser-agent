@@ -3,142 +3,235 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="demo-token" content="__TOKEN__" />
-    <title>Jev Ultrafast · Browser Use</title>
-    <link rel="stylesheet" href="https://rsms.me/inter/inter.css" />
+    <title>Browser agent</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <a class="skip" href="#main">Skip to content</a>
     <header>
-      <a href="/" aria-label="Homepage" class="brand"
-        >browser<span>use</span> <i>×</i> TypeSafe</a
-      >
-      <div class="local"><span class="dot"></span> Jev Ultrafast</div>
-    </header>
-    <main>
-      <section class="intro">
-        <div>
-          <p class="eyebrow">A BROWSER THAT CHOOSES</p>
-          <h1>Every page is a set of possibilities.</h1>
-          <p>
-            Jev picks the next action. A small language model handles the words.
-            <a href="/demo.mp4" target="_blank" rel="noopener">Watch the real Google Flights run ↗</a>
-          </p>
-        </div>
-        <div class="model-tag">jev-latest <span>+ text helper</span></div>
-      </section>
-      <form id="task-form">
-        <div class="task-label">
-          <label for="goal">Give it a task</label
-          ><select id="scenario" name="scenario" aria-label="Demo scenario">
-            <option value="flights">Google Flights · real web</option>
-            <option value="travel">Travel planner · fixture</option>
-            <option value="research">Reading room · fixture</option>
-          </select>
-        </div>
-        <div class="task-row">
-          <textarea id="goal" name="goal" rows="5">
-Find one-way flights from Zurich to London on September 20, 2026, for one adult in economy. Stop when matching flight options are visible. Do not select or book a flight.</textarea
-          ><button type="submit" id="start" class="primary">
-            Start demo <span>↗</span>
-          </button>
-        </div>
-      </form>
-      <div class="toolbar">
-        <div class="status">
-          <span class="dot" id="status-dot"></span
-          ><span id="status" role="status">Ready to explore</span>
-        </div>
-        <div class="controls"><label class="overlay-control"><input name="pace" id="pace" type="checkbox"> Slow motion</label>
-          <label class="overlay-control"
-            ><input name="overlays" id="overlays" type="checkbox" checked />
-            Targets</label
-          ><button type="button" id="choose" disabled>Choose next</button
-          ><button type="button" id="execute" disabled>Execute choice</button
-          ><button type="button" id="auto" disabled>Run automatically</button
-          ><button type="button" id="stop" hidden>Pause</button>
-        </div>
+      <span class="brand">Browser agent</span>
+      <div class="header-right">
+        <span class="model-tag">Model: <span id="model">not loaded</span></span>
+        <button type="button" id="logout">Sign out</button>
       </div>
-      <div id="error" role="alert" hidden></div>
-      <section class="workspace">
+    </header>
+
+    <main id="main">
+      <div id="error" class="alert" role="alert" hidden></div>
+
+      <section class="card" aria-labelledby="task-heading">
+        <h2 id="task-heading">Task</h2>
+        <form id="task-form" novalidate>
+          <div class="field">
+            <label for="example">Try an example</label>
+            <select id="example">
+              <option value="">Choose an example</option>
+              <option value="travel">Travel planner (practice page)</option>
+              <option value="research">Reading room (practice page)</option>
+              <option value="wikipedia">Wikipedia</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="url">Start address</label>
+            <input id="url" name="url" type="url" required autocomplete="off" spellcheck="false" aria-describedby="url-hint" placeholder="https://example.com" />
+            <small id="url-hint">Must start with http:// or https://.</small>
+          </div>
+          <div class="field">
+            <label for="goal">Goal</label>
+            <textarea id="goal" name="goal" rows="4" required aria-describedby="goal-hint"></textarea>
+            <small id="goal-hint">1 to 2000 characters. Say what finished looks like, and what information you want back.</small>
+          </div>
+          <div class="field">
+            <label for="hosts">Also allow these sites (optional)</label>
+            <input id="hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" aria-describedby="hosts-hint" placeholder="docs.example.org, cdn.example.org" />
+            <small id="hosts-hint">Comma separated host names. Leave empty if none are needed.</small>
+          </div>
+          <div class="row">
+            <div class="field narrow">
+              <label for="steps">Step limit</label>
+              <input id="steps" name="steps" type="number" min="1" max="200" step="1" value="60" aria-describedby="steps-hint" />
+              <small id="steps-hint">1 to 200.</small>
+            </div>
+            <label class="check"><input id="pause-each" name="pause-each" type="checkbox" /> Pause before each step</label>
+          </div>
+          <p id="task-error" class="alert" role="alert" hidden></p>
+          <button type="submit" id="start" class="primary">Start task</button>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="run-heading">
+        <h2 id="run-heading">Run</h2>
+        <p id="status" role="status">No task running.</p>
+        <p id="detail" class="detail" hidden></p>
+        <p id="omitted-note" class="note" hidden>Some page items were left out to fit the model's input. The model may have missed them. Check the page before you trust the result.</p>
+        <div class="controls" role="group" aria-label="Task controls">
+          <button type="button" id="predict" disabled>Choose next</button>
+          <button type="button" id="act" disabled>Run this step</button>
+          <button type="button" id="auto" disabled>Run automatically</button>
+          <button type="button" id="pause" disabled>Pause</button>
+          <button type="button" id="stop" disabled>Stop</button>
+          <label class="check"><input id="overlays" type="checkbox" checked /> Show numbered targets</label>
+        </div>
+      </section>
+
+      <section class="workspace" aria-label="Page and decision">
         <div class="browser-panel">
           <div class="browser-bar">
-            <div class="traffic"><b></b><b></b><b></b></div>
-            <span id="url">Local demo browser</span
-            ><span class="live">LIVE</span>
+            <span id="url-bar">No page open</span>
           </div>
           <div class="viewport" id="viewport">
-            <div class="empty" id="empty">
-              <p class="empty-symbol">[ ↗ ]</p>
-              <h2>Watch the decision happen.</h2>
-              <p>
-                Start a task to see a real browser, its available<br />actions,
-                and the model's choice.
-              </p>
-            </div>
-            <img
-              id="screenshot"
-              alt="Live screenshot of the controlled browser"
-              hidden
-            />
+            <p class="empty" id="empty">The page appears here once a task starts.</p>
+            <img id="screenshot" alt="Screenshot of the page the agent is using" hidden />
             <div id="targets"></div>
           </div>
           <div class="browser-footer">
-            <span id="page-title">Isolated demo tab</span
-            ><span>AX tree → typed actions → CDP</span>
+            <span id="page-title"></span>
           </div>
         </div>
-        <aside>
-          <div class="aside-header">
-            <div>
-              <p class="eyebrow">NEXT ACTION</p>
-              <h2 id="choice-title">Waiting for a page</h2>
-            </div>
-            <span id="action-count">0 options</span>
-          </div>
-          <div id="plan" class="plan"></div>
-          <div class="metrics">
-            <div><span>Decision time</span><strong id="latency">—</strong></div>
-            <div>
-              <span>Target confidence</span><strong id="confidence">—</strong>
-            </div>
-            <div>
-              <span>Operation</span
-              ><strong id="completion">—</strong>
-            </div>
-          </div>
-          <div id="operation-choices" class="operation-choices"></div>
-          <p class="distribution-label">
-            Indexed elements
-            <span id="ranking-note">Choose next to rank</span>
-          </p>
-          <div id="choices" class="choices">
-            <p class="muted">Available actions will appear here.</p>
-          </div>
-          <p class="aside-note">
-            Operation and target are separate choices in one request.<br />Text is generated only for TYPE_TEXT.
-          </p>
+        <aside aria-labelledby="decision-heading">
+          <h2 id="decision-heading">Next step</h2>
+          <div id="decision" class="decision">No step chosen yet.</div>
+          <h3 class="sub">Elements <span id="element-count"></span></h3>
+          <ul id="elements" class="elements"></ul>
         </aside>
       </section>
-      <section class="trace">
-        <div class="trace-heading">
-          <h2>Decision trail <span id="step-count">0 actions</span></h2>
-          <button type="button" id="download" disabled>Export trace ↓</button>
-        </div>
-        <div id="history">
-          <p class="muted">Each executed action leaves an observed result.</p>
-        </div>
+
+      <section class="card" aria-labelledby="history-heading">
+        <h2 id="history-heading">History <span id="step-count" class="count"></span></h2>
+        <ol id="history" class="history">
+          <li class="muted">Each step appears here after it runs.</li>
+        </ol>
       </section>
-      <details>
-        <summary>What the model sees</summary>
-        <pre id="model-state">
-Start a demo to inspect its structured state.</pre>
-      </details>
-      <footer>
-        <span>Browser Use × TypeSafe · Experimental baseline</span
-        ><span id="helper">Text helper loading</span>
-      </footer>
+
+      <section class="card" aria-labelledby="results-heading">
+        <h2 id="results-heading">Result</h2>
+        <p id="result-note" class="muted" role="status">When a task ends, its answer appears here as JSON.</p>
+        <div id="result" hidden>
+          <h3 id="result-title" class="sub"></h3>
+          <p id="result-summary"></p>
+          <pre id="result-json" class="result-json" tabindex="0" aria-label="Result as JSON"></pre>
+          <div class="row">
+            <button type="button" id="copy-result">Copy JSON</button>
+            <button type="button" id="download-result">Download JSON</button>
+          </div>
+          <p id="result-copied" class="muted" role="status"></p>
+        </div>
+        <h3 class="sub">Saved results</h3>
+        <p id="saved-empty" class="muted">No saved results yet.</p>
+        <ul id="saved" class="saved"></ul>
+        <p id="result-error" class="alert" role="alert" hidden></p>
+      </section>
+
+      <section class="card" aria-labelledby="usage-heading">
+        <h2 id="usage-heading">Usage and cost</h2>
+        <div class="row">
+          <div class="field narrow">
+            <label for="usage-days">Period</label>
+            <select id="usage-days">
+              <option value="1">Last day</option>
+              <option value="7">Last 7 days</option>
+              <option value="30" selected>Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+        </div>
+        <p id="usage-total" role="status">No model calls yet.</p>
+        <p class="muted">Costs are in US dollars. "Reported" comes from the service. "Estimated" uses list prices. Your own gateway has no price.</p>
+        <p id="usage-error" class="alert" role="alert" hidden></p>
+        <div id="usage-tables" hidden>
+          <h3 class="sub">Cost per API</h3>
+          <table class="keys">
+            <caption class="sr-only">Cost per API</caption>
+            <thead>
+              <tr><th scope="col">API</th><th scope="col">Calls</th><th scope="col">Tokens in</th><th scope="col">Tokens out</th><th scope="col">Average time</th><th scope="col">Per task</th><th scope="col">Total</th></tr>
+            </thead>
+            <tbody id="usage-apis"></tbody>
+          </table>
+          <h3 class="sub">Cost per task</h3>
+          <table class="keys">
+            <caption class="sr-only">Cost per task</caption>
+            <thead>
+              <tr><th scope="col">Started</th><th scope="col">Task</th><th scope="col">From</th><th scope="col">Status</th><th scope="col">Each API</th><th scope="col">Total</th></tr>
+            </thead>
+            <tbody id="usage-tasks"></tbody>
+          </table>
+        </div>
+        <details id="usage-calls-box">
+          <summary>Model call log</summary>
+          <table class="keys">
+            <caption class="sr-only">Model calls, newest first</caption>
+            <thead>
+              <tr><th scope="col">Time</th><th scope="col">API</th><th scope="col">For</th><th scope="col">Status</th><th scope="col">Tokens</th><th scope="col">Took</th><th scope="col">Cost</th></tr>
+            </thead>
+            <tbody id="usage-calls"></tbody>
+          </table>
+        </details>
+        <details>
+          <summary>MCP request log</summary>
+          <table class="keys">
+            <caption class="sr-only">MCP requests, newest first</caption>
+            <thead>
+              <tr><th scope="col">Time</th><th scope="col">Key</th><th scope="col">Tool</th><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Took</th></tr>
+            </thead>
+            <tbody id="usage-requests"></tbody>
+          </table>
+        </details>
+      </section>
+
+      <section class="card" aria-labelledby="keys-heading">
+        <h2 id="keys-heading">API keys</h2>
+        <p class="muted">Keys let AI tools use this browser agent. Treat a key like a password.</p>
+        <form id="key-form" novalidate>
+          <div class="row">
+            <div class="field grow">
+              <label for="key-name">Key name</label>
+              <input id="key-name" name="key-name" type="text" maxlength="60" autocomplete="off" aria-describedby="key-name-hint" />
+              <small id="key-name-hint">1 to 60 characters, for example "Laptop Claude".</small>
+            </div>
+            <button type="submit" id="create-key" class="primary">Create key</button>
+          </div>
+          <p id="key-error" class="alert" role="alert" hidden></p>
+        </form>
+
+        <div id="new-key" class="new-key" hidden>
+          <p><strong>New key.</strong> Copy this now. It will not be shown again.</p>
+          <code id="new-key-value" class="key-value"></code>
+          <div class="row">
+            <button type="button" id="copy-key">Copy key</button>
+            <button type="button" id="dismiss-key">I have copied it</button>
+          </div>
+        </div>
+        <p id="key-note" class="note" role="status"></p>
+
+        <p id="keys-empty" class="muted" hidden>No keys yet. Create one to connect an AI tool.</p>
+        <table id="keys" class="keys" hidden>
+          <caption class="sr-only">API keys</caption>
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col">Prefix</th>
+              <th scope="col">Created</th>
+              <th scope="col">Last used</th>
+              <th scope="col">Status</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
+            </tr>
+          </thead>
+          <tbody id="key-rows"></tbody>
+        </table>
+      </section>
+
+      <section class="card" aria-labelledby="connect-heading">
+        <h2 id="connect-heading">Connect an AI tool</h2>
+        <p class="muted">Run this command in a terminal. Create a key first, then replace YOUR_KEY with it.</p>
+        <p id="connect-note" class="muted" hidden></p>
+        <pre id="command" class="command" tabindex="0" aria-label="Connect command"></pre>
+        <div class="row">
+          <button type="button" id="copy-command">Copy command</button>
+        </div>
+        <p id="command-note" class="note" role="status"></p>
+      </section>
     </main>
+
     <script type="module" src="/app.js"></script>
   </body>
 </html>
