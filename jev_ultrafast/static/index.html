@@ -62,6 +62,7 @@
       <section class="card" aria-labelledby="run-heading">
         <h2 id="run-heading">Run</h2>
         <p id="status" role="status">No task running.</p>
+        <p id="run-task" class="muted" hidden></p>
         <p id="detail" class="detail" hidden></p>
         <p id="omitted-note" class="note" hidden>Some page items were left out to fit the model's input. The model may have missed them. Check the page before you trust the result.</p>
         <div class="controls" role="group" aria-label="Task controls">
@@ -70,6 +71,7 @@
           <button type="button" id="auto" disabled>Run automatically</button>
           <button type="button" id="pause" disabled>Pause</button>
           <button type="button" id="stop" disabled>Stop</button>
+          <label class="check"><input id="live" type="checkbox" checked /> Live picture</label>
           <label class="check"><input id="overlays" type="checkbox" checked /> Show numbered targets</label>
         </div>
       </section>
@@ -77,6 +79,7 @@
       <section class="workspace" aria-label="Page and decision">
         <div class="browser-panel">
           <div class="browser-bar">
+            <span id="live-badge" class="live-badge" hidden></span>
             <span id="url-bar">No page open</span>
           </div>
           <div class="viewport" id="viewport">

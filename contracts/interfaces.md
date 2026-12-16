@@ -113,3 +113,10 @@ Busy and unknown-task errors are returned as clear tool errors.
 - `usage.UsageStore` (`usage.db` in the data directory, mode 0600, 90 days): tables `tasks`, `calls`, `requests`. `usage.track(store, task_id)` marks the task a thread works for; `llm` logs each call through `usage.logged`. Cost: the service's own figure, else the price table, else null. Never prompts, replies, addresses or keys.
 - `GET /api/usage?days=` needs the session cookie. Result files and `browser_task_status` also have `usage`.
 - `JEV_BLOCK_PRIVATE_NETWORK=1`: `forbidden(url)` also refuses hosts that resolve to non-public addresses.
+
+## Live picture (added 2026-12-16)
+- `TaskRunner.screen(task_id=None) -> {"task_id","status","live","steps_done","url","title","image" (base64 JPEG),"taken_at"}`. `live` is false for the last picture kept. Viewers within 0.3 s share one picture.
+- `GET /api/screen` (cookie) returns it for the latest task; 404 when there is none.
+- MCP `browser_screenshot(task_id=None)` returns image content, then the other fields as JSON text. No picture is a tool error.
+- `Agent.picture()` checks the address before and after the picture. `browser.capture` holds one lock, shared with input, and pauses for 5 s after a timeout.
+- State has `client`: the name of the API key that started an MCP task.

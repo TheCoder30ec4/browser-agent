@@ -54,6 +54,9 @@ class FakeAgent:
     def snapshot(self):
         return {**{k: v for k, v in self.state.items() if k != "browser"}, "elements": []}
 
+    def picture(self):
+        return {"url": self.url + "now", "title": "Now", "image": "bGl2ZQ=="}  # "live"
+
     def close(self):
         self.closed += 1
 
@@ -131,7 +134,7 @@ def test_mcp_initialize_and_tool_calls(client, app):
     names = {t["name"] for t in rpc(client, key, "tools/list").json()["result"]["tools"]}
     assert names == {
         "browser_task_run", "browser_task_result", "browser_task_start", "browser_task_status", "browser_task_stop",
-        "browser_usage",
+        "browser_usage", "browser_screenshot",
     }
     failed, started = tool(rpc(client, key, "tools/call", {
         "name": "browser_task_start", "arguments": {"url": "https://example.test/", "goal": "x", "max_steps": 5}}))
@@ -373,6 +376,70 @@ def test_finished_tasks_are_queryable(signed, app):
     wait_for(signed, "done")
     status = app.ctx.runner.status(task_id)
     assert status["status"] == "done" and len(status["page_text"]) == 2000 and len(status["steps"]) == 2
+
+
+# --- live picture ------------------------------------------------------------------------------------------
+def test_live_picture_in_the_dashboard_and_over_mcp_during_a_step(signed, app):
+    assert signed.get("/api/screen").status_code == 404  # no task yet
+    key = app.ctx.keys.create("Laptop")["key"]
+    FakeAgent.gate, FakeAgent.entered = threading.Event(), threading.Event()
+    failed, started = tool(rpc(signed, key, "tools/call", {
+        "name": "browser_task_start", "arguments": {"url": "https://example.test/", "goal": "x"}}))
+    assert not failed and FakeAgent.entered.wait(5)  # the model is now "thinking"
+    try:
+        state = signed.get("/api/state").json()
+        assert state["source"] == "mcp" and state["client"] == "Laptop"
+        shot = signed.get("/api/screen").json()
+        assert shot["live"] and shot["image"] == "bGl2ZQ==" and shot["url"] == "https://example.test/now"
+        for arguments in ({}, {"task_id": started["task_id"]}):
+            result = rpc(signed, key, "tools/call", {"name": "browser_screenshot", "arguments": arguments})
+            picture, details = result.json()["result"]["content"]
+            assert picture["type"] == "image" and picture["mimeType"] == "image/jpeg"
+            assert picture["data"] == "bGl2ZQ=="
+            details = json.loads(details["text"])
+            assert details["live"] and details["task_id"] == started["task_id"] and "image" not in details
+    finally:
+        FakeAgent.gate.set()
+    unknown = {"name": "browser_screenshot", "arguments": {"task_id": "t_nope"}}
+    assert tool(rpc(signed, key, "tools/call", unknown))[0]
+
+
+def test_picture_after_the_end_is_the_last_one_seen(signed, app):
+    start(signed)
+    wait_for(signed, "done")
+    task = app.ctx.runner.task
+    task["thread"].join(5)
+    key = app.ctx.keys.create("t")["key"]
+    assert tool(rpc(signed, key, "tools/call", {"name": "browser_screenshot", "arguments": {}}))[0]  # none was kept
+    task["snap"]["page"]["screenshot"] = "bGFzdA=="
+    shot = signed.get("/api/screen").json()
+    assert not shot["live"] and shot["image"] == "bGFzdA==" and shot["steps_done"] == 2 and shot["taken_at"]
+
+
+def test_live_picture_needs_sign_in(client):
+    assert client.get("/api/screen").status_code == 401
+
+
+def test_no_picture_of_a_page_the_task_may_not_use(monkeypatch):
+    places = ["https://a.test/", "https://a.test/"]
+
+    class Moving(FakeBrowser):
+        def evaluate(self, _script):
+            return {"url": places.pop(0), "title": "T"}
+
+        def picture(self):
+            taken.append(1)
+            return "cGlj"
+
+    taken = []
+    monkeypatch.setattr(loop, "Browser", Moving)
+    agent = loop.Agent("https://a.test/", "goal")
+    assert agent.picture() == {"url": "https://a.test/", "title": "T", "image": "cGlj"}
+    places[:] = ["https://a.test/", "https://evil.test/"]  # it moved while the picture was taken
+    assert agent.picture() is None and len(taken) == 2
+    places[:] = ["https://evil.test/"]
+    assert agent.picture() is None and len(taken) == 2  # no picture at all
+    assert agent.state["status"] == "ready"
 
 
 # --- the real Agent's guards, with a fake browser -----------------------------------------------------------

@@ -99,7 +99,7 @@ function schedulePoll() {
   clearTimeout(pollTimer);
   if (sessionEnded) return;
   const active = ACTIVE.includes(state?.status);
-  pollTimer = setTimeout(poll, active ? 1000 : 5000);
+  pollTimer = setTimeout(poll, active ? 1000 : 2000);
 }
 
 async function poll() {
@@ -110,7 +110,41 @@ async function poll() {
     handleFailure(error);
   }
   schedulePoll();
+  if (!watching) watch();
 }
+
+// Live picture: its own requests, so a slow one never holds up the buttons.
+let frame = null;
+let watching = false;
+
+const isLive = () =>
+  !sessionEnded && !document.hidden && $("live").checked && ACTIVE.includes(state?.status);
+// The live picture of the task on screen, if there is one.
+const liveFrame = () => (isLive() && frame?.live && frame.task_id === state.task_id ? frame : null);
+
+async function watch() {
+  watching = true;
+  while (isLive()) {
+    try {
+      const response = await fetch("/api/screen", { credentials: "same-origin" });
+      frame = response.ok ? await response.json() : null;
+    } catch {
+      frame = null; // the state poll reports a lost server
+    }
+    renderPage();
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  watching = false;
+  frame = null;
+  renderPage();
+}
+
+$("live").addEventListener("change", () => {
+  if (!watching) watch();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!watching) watch();
+});
 
 // Button actions: run one request, then render the state it returns.
 async function act(method, path, body, errorId = "error") {
@@ -183,6 +217,9 @@ function describeStep(h) {
 function renderStatus() {
   const status = state?.status ?? "idle";
   $("status").textContent = STATUS_TEXT[status] || `Status: ${status}.`;
+  const from = state?.source === "mcp" ? `MCP${state.client ? `, key "${state.client}"` : ""}` : "this dashboard";
+  $("run-task").textContent = state?.task_id ? `Started from ${from}. Goal: ${state.goal}` : "";
+  $("run-task").hidden = !state?.task_id;
   const lines = [];
   if (state?.error) lines.push(`Error: ${cleanError(state.error)}`);
   if (state?.reason) lines.push(`Reason: ${cleanError(state.reason)}`);
@@ -219,8 +256,11 @@ function renderDecision() {
 
 function renderPage() {
   const page = state?.page;
-  $("url-bar").textContent = page?.url || "No page open";
-  $("page-title").textContent = page?.title || "";
+  const live = page && liveFrame();
+  $("url-bar").textContent = live?.url || page?.url || "No page open";
+  $("page-title").textContent = live?.title || page?.title || "";
+  $("live-badge").hidden = !live;
+  $("live-badge").textContent = live ? `Live ${new Date(live.taken_at).toLocaleTimeString()}` : "";
   $("empty").hidden = !!page;
   const img = $("screenshot");
   const viewport = $("viewport");
@@ -231,8 +271,9 @@ function renderPage() {
     targets.replaceChildren();
     return;
   }
-  img.hidden = !page.screenshot;
-  if (page.screenshot) img.src = `data:image/jpeg;base64,${page.screenshot}`;
+  const picture = live?.image || page.screenshot;
+  img.hidden = !picture;
+  if (picture) img.src = `data:image/jpeg;base64,${picture}`;
   viewport.style.aspectRatio = `${page.w} / ${page.h}`;
 
   // One box per element: group actions by node, number in order of first appearance.
@@ -264,7 +305,8 @@ function renderPage() {
     return box;
   });
   targets.replaceChildren(...boxes);
-  targets.hidden = !$("overlays").checked;
+  // The boxes belong to the page the agent last read, so they go when the live page has moved on.
+  targets.hidden = !$("overlays").checked || Boolean(live && live.url !== page.url);
 }
 
 function valueText(e) {
@@ -502,9 +544,7 @@ $("act").addEventListener("click", () =>
 $("auto").addEventListener("click", () => act("POST", "/api/task/auto", {}));
 $("pause").addEventListener("click", () => act("POST", "/api/task/pause", {}));
 $("stop").addEventListener("click", () => act("POST", "/api/task/stop", {}));
-$("overlays").addEventListener("change", () => {
-  $("targets").hidden = !$("overlays").checked;
-});
+$("overlays").addEventListener("change", renderPage);
 
 // API keys
 function formatTime(iso) {

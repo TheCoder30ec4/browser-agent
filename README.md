@@ -92,13 +92,19 @@ It prints the dashboard address and a sign-in link. Open the link and click **Si
 | --- | --- |
 | Task | Start address, goal (up to 2000 characters), other sites the task may visit, and the step limit (1 to 200, default 60). |
 | Run | **Pause** and **Stop** act before the next step. **Choose next** shows a step without doing it; **Run this step** does it. |
-| Page and Next step | A live picture of the page, the chosen step and the checklist. |
+| Page and Next step | The agent's screen, live (see below), the chosen step and the checklist. |
 | Result | The answer as JSON, with copy and download, and all saved results. |
 | Usage and cost | Cost per API and per task, the model call log and the MCP request log. |
 | API keys | Create and revoke MCP keys. A key is shown once. |
 | Connect an AI tool | The ready-made command for Claude Code. |
 
 Tick **Pause before each step** to approve every step yourself.
+
+### Watch and debug a task live
+
+Open the dashboard while any task runs, including one that an AI tool started through MCP. **Run** shows which API key started it and its goal. A red **Live** badge with the time means the picture is the agent's screen at that moment; it is renewed about once a second, also while the model is thinking. Untick **Live picture** to see only the page as the agent last read it.
+
+To look into a problem: press **Pause**, then use **Choose next** and **Run this step** to go one step at a time, and **Run automatically** to continue. An MCP client that is waiting gets `finished: false` in the meantime and can collect the answer later.
 
 ## 4. JSON results
 
@@ -145,8 +151,11 @@ For a cloud server, use `https://your-domain/mcp`.
 | `browser_task_result(task_id, wait_seconds?)` | The same JSON, for a task that was still running. |
 | `browser_task_start(url, goal, allowed_hosts?, max_steps?)` | A `task_id` at once, without waiting. |
 | `browser_task_status(task_id)` | Details for checking a task: every step and the page text. |
+| `browser_screenshot(task_id?)` | A JPEG of the agent's current screen, plus its address, title, status and number of steps. Without `task_id`: the latest task. |
 | `browser_task_stop(task_id)` | Stops a task before its next step. |
 | `browser_usage(days?)` | Tokens and cost: the total, each API, and recent tasks. |
+
+To take screenshots during a task, start it with `browser_task_start`, because `browser_task_run` waits for the answer. If `live` is `false` in the reply, the tab is closed or busy and the picture is the last one taken. Any valid API key can see the latest task's screen, including a task started from the dashboard, so give keys only to tools you trust with what your Chrome shows.
 
 `browser_task_run` and `browser_task_result` always return the same fields, as MCP structured content with a declared schema:
 
@@ -439,6 +448,17 @@ The three containers, run on a Mac with a test certificate, not yet on a cloud s
 
 - Airbnb: one run listed the stays but ended as `blocked`, and one stopped on the home page. Starting on a search results page, instead of the home page, saves the agent several steps.
 - Before this run, two of three first tries failed because a picture of the page took too long. That picture is now optional.
+
+### Live picture, 2026-12-16
+
+The Alan Turing task over MCP, with a screenshot taken about every half second and without any. This checks that watching does not disturb the agent.
+
+| Where | With screenshots | Without |
+| --- | --- | --- |
+| Chrome on a Mac | 11 of 11 | 11 of 11 |
+| The three containers, on the same Mac | 4 of 4 | 4 of 4 |
+
+A screenshot took about 0.1 s in Chrome on the Mac. In the containers, `scripts/mcp_check.py` passed 3 of 3.
 
 ### One model through /v1/decide
 

@@ -9,6 +9,7 @@ Loop: page -> numbered controls -> operation + target -> execution. The gateway 
 - Fill text comes from the text helper (`stream_chat`). Check its output before typing.
 - Send Jev only element names and states, the goal and recent steps. Never send it page text, page addresses or gateway credentials. Each hosted service gets only its own key.
 - Results (`results.py`) use only visited, allowed pages. The model names links by ID; code fills in observed addresses. Saved results stay out of git.
+- Take pictures only through `capture` in `browser.py`. Its lock keeps pictures apart from each other and from input: overlapping pictures make later clicks land on the wrong element. Never return a picture of a page the task may not use.
 - Never retry a browser mutation. Log an action before observing its result. A stale retry may reuse a generated value only if its entire helper input is unchanged.
 - Keep the safety limits in `agent.py` and `runner.py` (start host, allowed hosts, http/https only, own dashboard blocked, step limit, one task at a time). Do not loosen them without reporting it.
 - Every model call goes through `usage.logged`, so cost per API stays complete. The log holds numbers and names only: never prompts, replies, page text, addresses or keys. Never show an unknown price as zero.

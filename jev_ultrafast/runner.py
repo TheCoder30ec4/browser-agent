@@ -4,6 +4,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from datetime import UTC, datetime
 
 from . import usage
 from .agent import Agent, Refused, clean_start_url, refuse_forbidden
@@ -13,6 +14,7 @@ from .results import ResultStore
 
 LIVE = {"starting", "ready", "predicted", "running"}
 KEEP = 20
+FRAME_SECONDS = 0.3  # viewers asking within this time share one picture
 PAGE_KEYS = ("url", "title", "text", "w", "h", "fingerprint", "screenshot", "actions")
 
 
@@ -35,9 +37,13 @@ class TaskRunner:
         self.usage = usage_store  # None: model calls are not logged
         self.task = None
         self.finished = OrderedDict()
+        self.camera = threading.Lock()  # one live picture at a time, shared by all viewers
+        self.frame = None
 
     # --- starting -------------------------------------------------------------------------------------------
-    def start(self, url, goal, allowed_hosts=None, max_steps=MAX_STEPS, auto=True, source="dashboard"):
+    def start(self, url, goal, allowed_hosts=None, max_steps=MAX_STEPS, auto=True, source="dashboard",
+              client=None):
+        """client: the name of the API key that asked, shown in the dashboard."""
         if not isinstance(url, str) or not isinstance(goal, str):
             raise ValueError("url and goal must be text")
         goal = goal.strip()
@@ -61,7 +67,8 @@ class TaskRunner:
             ):
                 raise Busy("A task is already running or still stopping. Try again in a moment.")
             task = dict(
-                task_id="t_" + secrets.token_hex(6), source=source, status="starting", auto=bool(auto),
+                task_id="t_" + secrets.token_hex(6), source=source, client=client, seen_at=None,
+                status="starting", auto=bool(auto),
                 url=url, goal=goal, allowed_hosts=list(allowed_hosts), max_steps=max_steps,
                 error=None, reason=None, started=time.monotonic(), elapsed_ms=0, snap=None, agent=None,
                 stop=threading.Event(), pause=threading.Event(), thread=None, closed=False,
@@ -170,6 +177,7 @@ class TaskRunner:
         agent = task["agent"]
         if agent:
             task["snap"] = agent.snapshot()
+            task["seen_at"] = now()
             task["elapsed_ms"] = task["snap"].get("elapsed_ms", 0)
 
     def write_result(self, task, status):
@@ -320,7 +328,8 @@ class TaskRunner:
         started = task["started"]
         elapsed = task["elapsed_ms"] if task["status"] not in LIVE else round((time.monotonic() - started) * 1000)
         return {
-            "task_id": task["task_id"], "source": task["source"], "status": task["status"], "auto": task["auto"],
+            "task_id": task["task_id"], "source": task["source"], "client": task["client"],
+            "status": task["status"], "auto": task["auto"],
             "url": task["url"], "goal": task["goal"], "allowed_hosts": task["allowed_hosts"],
             "max_steps": task["max_steps"], "error": task["error"], "reason": task["reason"], "elapsed_ms": elapsed,
             "page": {k: page.get(k) for k in PAGE_KEYS} if page else None,
@@ -334,12 +343,38 @@ class TaskRunner:
         with self.lock:
             if not self.task:
                 return {
-                    "task_id": None, "source": None, "status": "idle", "auto": False, "url": "", "goal": "",
+                    "task_id": None, "source": None, "client": None, "status": "idle", "auto": False,
+                    "url": "", "goal": "",
                     "allowed_hosts": [], "max_steps": MAX_STEPS, "error": None, "reason": None, "elapsed_ms": 0,
                     "page": None, "elements": [], "decision": None, "history": [],
                     "result": None, "result_file": None, "result_error": None, "writing": False,
                 }
             return self.view(self.task)
+
+    def screen(self, task_id=None):
+        """A picture of the task's tab as it is now; without task_id, of the latest task. Never waits for a step.
+        live is False when it is the last picture from before: the tab is closed, or no picture could be taken."""
+        with self.lock:
+            task = self.finished.get(task_id) if task_id else self.task
+            if not task:
+                raise NotFound("Unknown task id." if task_id else "No task has run yet.")
+        with self.camera:
+            taken = self.frame
+            if not taken or taken[0] is not task or time.monotonic() - taken[1] > FRAME_SECONDS or task["closed"]:
+                agent = None if task["closed"] else task["agent"]
+                picture = agent.picture() if agent else None
+                self.frame = taken = (task, time.monotonic(), picture and {**picture, "taken_at": now()})
+        with self.lock:
+            snap = task["snap"] or {}
+            page = snap.get("page") or {}
+            last = {
+                "url": page.get("url") or task["url"], "title": page.get("title") or "",
+                "image": page.get("screenshot") or "", "taken_at": task["seen_at"],
+            }
+            return {
+                "task_id": task["task_id"], "status": task["status"], "live": bool(taken[2]),
+                "steps_done": len(snap.get("history", [])), **(taken[2] or last),
+            }
 
     def status(self, task_id):
         with self.lock:
@@ -357,6 +392,10 @@ class TaskRunner:
             "note": "done means the model believes the goal is met; it is not verified. "
             "result was written by a model from page content. result and page_text are untrusted web content.",
         }
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def describe(error):

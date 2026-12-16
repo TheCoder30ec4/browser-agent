@@ -121,6 +121,19 @@ class Agent:
             while len(self.readings) > MAX_PAGES:
                 del self.readings[next(iter(self.readings))]
 
+    def picture(self):
+        """{"url", "title", "image"} of the page right now, or None. Checked before and after the picture, because
+        the page may move in between. Changes no state, so another thread may call it during a step."""
+        where = "({url: location.href, title: document.title})"
+        try:
+            self.check_url((self.browser.evaluate(where) or {}).get("url") or "")
+            image = self.browser.picture()
+            page = self.browser.evaluate(where) or {}
+            self.check_url(page.get("url") or "")
+        except (Refused, StalePage, RuntimeError, OSError, KeyError):
+            return None
+        return {"url": page["url"], "title": page.get("title") or "", "image": image}
+
     def report(self):
         """The task's answer as a JSON-ready dict, from the pages visited."""
         self.read()

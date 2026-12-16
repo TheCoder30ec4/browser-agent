@@ -1,6 +1,7 @@
 """Offline contracts for a dynamic operation/target policy. No paid APIs."""
 
 import json
+import threading
 import time
 from copy import deepcopy
 from unittest.mock import Mock
@@ -8,8 +9,14 @@ from unittest.mock import Mock
 import pytest
 
 from jev_ultrafast import agent as loop
+from jev_ultrafast import browser as browser_module
 from jev_ultrafast import model
 from jev_ultrafast.browser import StalePage, browser_operation, fingerprint
+
+
+@pytest.fixture(autouse=True)
+def no_picture_pause(monkeypatch):
+    monkeypatch.setattr(browser_module.capture, "resume_at", 0)
 
 
 def page():
@@ -471,3 +478,63 @@ def test_a_failed_page_picture_never_ends_a_task(monkeypatch):
     monkeypatch.setattr(browser, "cdp", cdp)
     seen = browser_operation({"operation": "observe", "session": "test", "screenshot": True})
     assert seen["screenshot"] == "" and seen["actions"]
+
+
+def test_after_a_picture_times_out_none_is_taken_for_a_while(monkeypatch):
+    import jev_ultrafast.browser as browser
+
+    slow = Mock(side_effect=TimeoutError("slow"))
+    with pytest.raises(TimeoutError):
+        browser.capture(slow)
+    with pytest.raises(RuntimeError, match="paused"):
+        browser.capture(slow)
+    assert slow.call_count == 1
+
+
+def test_a_picture_never_overlaps_input_or_another_picture(monkeypatch):
+    """Overlaps make Chrome lose typing or move every later click, so each waits for the other."""
+    import jev_ultrafast.browser as browser
+
+    order, photographing, release = [], threading.Event(), threading.Event()
+
+    def slow_picture(*_args, **_params):
+        order.append("picture starts")
+        photographing.set()
+        release.wait(5)
+        order.append("picture ends")
+        return {"data": "cGlj"}
+
+    monkeypatch.setattr(browser, "cdp", slow_picture)
+    monkeypatch.setattr(browser, "browser_operation", lambda _request: order.append("input"))
+    b = browser.Browser.__new__(browser.Browser)
+    b.session, b.fresh = "s", Mock(return_value=True)
+    camera = threading.Thread(target=b.picture)
+    camera.start()
+    assert photographing.wait(5)
+    hand = threading.Thread(target=b.act, args=(page()["actions"][0], page(), "book"))
+    hand.start()
+    hand.join(0.1)
+    second = threading.Thread(target=browser.capture, args=(b.call,))
+    second.start()
+    second.join(0.1)
+    assert order == ["picture starts"]
+    release.set()
+    camera.join(5)
+    hand.join(5)
+    second.join(5)
+    assert sorted(order) == ["input", "picture ends", "picture ends", "picture starts", "picture starts"]
+    for at, event in enumerate(order):
+        assert event != "picture starts" or order[at + 1] == "picture ends"
+
+
+@pytest.mark.parametrize("agent, fronted", [("HeadlessChrome/156", True), ("Chrome/158", False)])
+def test_only_a_headless_browser_brings_the_tab_to_the_front(monkeypatch, agent, fronted):
+    replies = {
+        "Target.createTarget": {"targetId": "t"}, "Target.attachToTarget": {"sessionId": "s"},
+        "Browser.getVersion": {"userAgent": agent}, "Runtime.evaluate": {"result": {"value": "complete"}},
+    }
+    called = []
+    monkeypatch.setattr(browser_module, "ensure_daemon", lambda: None)
+    monkeypatch.setattr(browser_module, "cdp", lambda method, **_: called.append(method) or replies.get(method, {}))
+    browser_module.Browser("https://example.test/")
+    assert ("Page.bringToFront" in called) is fronted

@@ -271,8 +271,10 @@ button.danger {
   margin-top: 14px;
 }
 .controls .check {
-  margin-left: auto;
   font-weight: 400;
+}
+.controls button + .check {
+  margin-left: auto;
 }
 
 .workspace {
@@ -299,6 +301,14 @@ button.danger {
 }
 #url-bar {
   overflow-wrap: anywhere;
+}
+.live-badge {
+  flex: none;
+  margin-right: 10px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #b3261e;
+  color: #fff;
 }
 .viewport {
   position: relative;
@@ -587,7 +597,7 @@ details summary {
   .keys td[data-label="Action"] button {
     margin-top: 4px;
   }
-  .controls .check {
+  .controls button + .check {
     margin-left: 0;
   }
   .field.narrow {

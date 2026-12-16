@@ -60,7 +60,8 @@ STEPS
    It works once, for 10 minutes. I sign in and create an API key in the dashboard. I keep the key to myself.
 10. Have me run this from my own clone of the repository. It asks for the key and runs one small task:
      uv run python scripts/mcp_check.py https://<domain>/mcp
-   It must end with PASS. Also check that the task and its cost for each API appear under "Usage and cost".
+   It must print "screenshot: OK" and end with PASS. Start one more task and check that the dashboard shows a red Live
+   badge while it runs. Also check that the task and its cost for each API appear under "Usage and cost".
 11. Reboot the server, with my permission, and check that all three containers come back by themselves.
 
 FINISH WITH

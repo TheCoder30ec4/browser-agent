@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +15,11 @@ READ_STATE = Path(__file__).with_name("snapshot.js").read_text()
 MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})()"
 
 OBSERVE_TRIES = 35
+
+# Held for every picture and every input. Chrome loses typing that arrives during a picture. Two pictures at once are
+# worse: they leave the tab scaled on a high-density screen, and every later click lands on the wrong element.
+STILL = threading.Lock()
+PICTURE_REST = 5  # seconds without pictures after one timed out, because Chrome may still be taking it
 
 
 class StalePage(ValueError):
@@ -28,6 +34,10 @@ class Browser:
         self.call("Emulation.setDeviceMetricsOverride", width=1120, height=780, deviceScaleFactor=1, mobile=False)
         # Keep rAF/menus rendering in an owned background tab, without activating the user's Chrome tab.
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        # Headless Chromium often cannot take a picture of a background tab. Nobody is looking at that browser, so its
+        # tab may come to the front; in the user's own Chrome it never does.
+        if "Headless" in cdp("Browser.getVersion").get("userAgent", ""):
+            self.call("Page.bringToFront")
         self.call("Page.navigate", url=url)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
@@ -102,13 +112,18 @@ class Browser:
         return self.evaluate(MARKER) == page["marker"]
 
     def act(self, action, page, text=None):
-        if not self.fresh(page, action):
-            raise StalePage("Page changed since this decision. Observe again.")
         if action["kind"] == "wait":
             time.sleep(0.1)
-        result = browser_operation({"operation": "act", "session": self.session, "action": action, "text": text})
+        with STILL:
+            if not self.fresh(page, action):
+                raise StalePage("Page changed since this decision. Observe again.")
+            result = browser_operation({"operation": "act", "session": self.session, "action": action, "text": text})
         self.after_input = action if action["kind"] != "wait" else None
         return result
+
+    def picture(self):
+        """The page as it looks now, as base64 JPEG. Other threads may call it during a step."""
+        return capture(self.call)
 
     def close(self):
         if self.target:
@@ -119,6 +134,20 @@ class Browser:
 def fingerprint(state):
     content = {k: state[k] for k in ("url", "text", "actions", "scroll")}
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def capture(call):
+    with STILL:
+        if time.monotonic() < capture.resume_at:
+            raise RuntimeError("Pictures are paused after a slow one.")
+        try:
+            return call("Page.captureScreenshot", format="jpeg", quality=72, _response_timeout=2)["data"]
+        except TimeoutError:
+            capture.resume_at = time.monotonic() + PICTURE_REST
+            raise
+
+
+capture.resume_at = 0
 
 
 def browser_operation(request):
@@ -198,8 +227,7 @@ def browser_operation(request):
     info["fingerprint"] = fingerprint(info)
     if request.get("screenshot", True):
         try:
-            picture = call("Page.captureScreenshot", format="jpeg", quality=72, _response_timeout=2)
-            info["screenshot"] = picture["data"]
+            info["screenshot"] = capture(call)
         except (RuntimeError, OSError, KeyError):  # only people look at it, so a slow picture never ends a task
             info["screenshot"] = ""
     return info
